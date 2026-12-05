@@ -1,396 +1,676 @@
-let video;
-let handpose;
-let predictions = [];
-
-let hintDiv;
-let modelReady = false;
-
-let mic;
-let fft;
-let lastLevel = 0;
-let clapCooldown = 0;
-
-let garden;
-let particles = [];
-let petals = [];
-let butterfly;
-
-let lastPinchTime = 0;
-let gestureText = "等待手掌进入画面";
-
 const STAGE = {
   EMPTY: 0,
   SEED: 1,
   GROWING: 2,
   BLOOM: 3,
   POLLINATED: 4,
-  FRUIT: 5
+  READY: 5
 };
 
-let harvestCount = 0;
+const PLANTS = [
+  { name: "小青菜", emoji: "🥬", type: "greens" },
+  { name: "向日葵", emoji: "🌻", type: "sunflower" },
+  { name: "番茄", emoji: "🍅", type: "tomato" }
+];
+
+let canvasElement;
+let video;
+let handpose;
+let predictions = [];
+let modelReady = false;
+let cameraReady = false;
+let started = false;
+let permissionError = "";
+
+let mic;
+let micReady = false;
+let micStarting = false;
+let audioLevel = 0;
+let audioBaseline = 0;
+let clapCooldown = 0;
+
+let plant;
+let gardenPlants = [];
+let pinchArmed = true;
+let butterfly;
+let ambientParticles = [];
+let burstParticles = [];
+
+let plantIndex = 0;
+let harvests = [0, 0, 0];
+
+let currentGesture = "none";
+let gestureStartedAt = 0;
+let previousGesture = "none";
+let lastPinchAt = 0;
+let lastHarvestAt = 0;
+
+let smoothPalmX = 0;
+let smoothPalmY = 0;
+let previousPalmX = 0;
+let handMotion = 0;
+
+let hintCache = "";
+let lastHintUpdate = 0;
+let lastFrameTime = 0;
+
+/* -------------------------------------------------------
+   p5 初始化
+------------------------------------------------------- */
 
 function setup() {
-  createCanvas(windowWidth, windowHeight);
-  pixelDensity(1);
+  canvasElement = createCanvas(windowWidth, windowHeight);
+  canvasElement.parent("stage");
 
-  hintDiv = select("#hint");
+  pixelDensity(Math.min(window.devicePixelRatio || 1, 2));
+  frameRate(24);
 
-  video = createCapture({
-    video: {
-      width: 640,
-      height: 480,
-      facingMode: "user"
-    },
-    audio: false
-  });
-
-  video.size(640, 480);
-  video.hide();
-
-  handpose = ml5.handpose(video, () => {
-    modelReady = true;
-    console.log("HandPose model ready");
-  });
-
-  handpose.on("predict", results => {
-    predictions = results;
-  });
-
-  mic = new p5.AudioIn();
-  mic.start();
-
-  fft = new p5.FFT(0.8, 256);
-  fft.setInput(mic);
-
-  garden = new GardenPlant();
+  plant = new GardenPlant();
   butterfly = new Butterfly();
 
-  for (let i = 0; i < 90; i++) {
-    particles.push(new GlowParticle());
+  for (let i = 0; i < 20; i++) {
+    ambientParticles.push(new AmbientParticle(true));
   }
 
-  for (let i = 0; i < 18; i++) {
-    petals.push(new FloatingPetal());
-  }
+  select("#startButton").mousePressed(startGarden);
 }
 
 function draw() {
-  drawCameraBackground();
-  drawDarkStageOverlay();
+  const now = millis();
+  const dt = constrain((now - lastFrameTime) / 1000, 0, 0.06);
+  lastFrameTime = now;
+
+  drawBackground();
+
+  if (!started) return;
 
   const hand = getMainHand();
-  const gestures = analyzeHand(hand);
+  const gesture = analyzeHand(hand);
 
-  handleStateMachine(gestures, hand);
-  detectClap();
+  updateGestureHold(gesture.name, now);
+  updateMotion(gesture, dt);
+  handlePlantInput(gesture, now, dt);
+  updatePlant(dt);
+  detectClap(dt);
 
-  updateAmbientParticles();
+  drawAmbientParticles(dt);
+  drawPlantGroup();
 
-  garden.update();
-  garden.display();
-
-  butterfly.update(garden);
+  butterfly.update(dt, plant);
   butterfly.display();
 
-  displayHarvestBook();
-  displayGestureDebug(gestures);
-
-  updateDynamicHint(gestures);
-}
-
-function windowResized() {
-  resizeCanvas(windowWidth, windowHeight);
-  video.size(width, height);
+  drawBook();
+  updateHint(gesture);
 }
 
 /* -------------------------------------------------------
-    摄像头与舞台背景
+   开始与设备初始化
 ------------------------------------------------------- */
 
-function drawCameraBackground() {
+async function startGarden() {
+  if (started) return;
+
+  const button = select("#startButton");
+  const status = select("#startStatus");
+
+  button.attribute("disabled", "");
+  status.html("正在申请摄像头权限……");
+
+  select("#landing").addClass("is-hidden");
+  document.body.classList.add("is-playing");
+  select("#stage").style("display", "block");
+
+  started = true;
+
+  try {
+    await userStartAudio();
+  } catch (error) {
+    console.warn("音频上下文暂不可用", error);
+  }
+
+  startCameraAndModel();
+  startMicrophone();
+}
+
+function startCameraAndModel() {
+  if (
+    !navigator.mediaDevices ||
+    !navigator.mediaDevices.getUserMedia
+  ) {
+    permissionError = "当前环境无法访问摄像头，请使用 HTTPS 或 localhost。";
+    console.error(permissionError);
+    return;
+  }
+
+  try {
+    video = createCapture(
+      {
+        video: {
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+          facingMode: "user"
+        },
+        audio: false
+      },
+      () => {
+        if (video && video.elt && video.elt.videoWidth > 0) {
+          cameraReady = true;
+          console.log(
+            `摄像头实际分辨率：${video.elt.videoWidth} × ${video.elt.videoHeight}`
+          );
+          loadHandpose();
+        }
+      }
+    );
+
+    video.hide();
+
+    const videoElement = video.elt;
+    videoElement.setAttribute("playsinline", "");
+    videoElement.muted = true;
+
+    const onVideoReady = () => {
+      if (!videoElement || videoElement.videoWidth === 0) return;
+
+      cameraReady = true;
+
+      console.log(
+        `摄像头实际分辨率：${videoElement.videoWidth} × ${videoElement.videoHeight}`
+      );
+
+      loadHandpose();
+    };
+
+    videoElement.addEventListener("loadedmetadata", onVideoReady);
+    videoElement.addEventListener("loadeddata", onVideoReady);
+
+    videoElement.addEventListener(
+      "error",
+      () => {
+        permissionError = "摄像头无法启动，请检查浏览器摄像头权限。";
+        console.error(permissionError);
+      },
+      { once: true }
+    );
+
+    // 兼容部分浏览器没有及时触发 loadedmetadata 的情况
+    setTimeout(onVideoReady, 1000);
+  } catch (error) {
+    permissionError =
+      "摄像头初始化失败，请检查浏览器权限或摄像头是否被其他程序占用。";
+    console.error(permissionError, error);
+  }
+}
+
+function loadHandpose() {
+  if (!cameraReady || handpose || !video || !window.ml5) return;
+
+  try {
+    handpose = ml5.handpose(video.elt, () => {
+      modelReady = true;
+      console.log("HandPose model ready");
+    });
+
+    handpose.on("predict", results => {
+      predictions = results || [];
+    });
+  } catch (error) {
+    permissionError = "手势模型加载失败，请刷新页面后重试。";
+    console.error(error);
+  }
+}
+
+function startMicrophone() {
+  if (micStarting || micReady) return;
+  micStarting = true;
+
+  try {
+    mic = new p5.AudioIn();
+
+    mic.start(
+      () => {
+        micReady = true;
+        micStarting = false;
+      },
+      error => {
+        micReady = false;
+        micStarting = false;
+        console.warn(
+          "麦克风不可用，番茄阶段将无法通过声音授粉。",
+          error
+        );
+      }
+    );
+  } catch (error) {
+    micReady = false;
+    micStarting = false;
+    console.warn("无法初始化麦克风", error);
+  }
+}
+
+/* -------------------------------------------------------
+   背景与画面映射
+------------------------------------------------------- */
+
+function drawBackground() {
+  background(5, 13, 14);
+
+  if (!video || !cameraReady || !video.elt || video.elt.readyState < 2) {
+    drawStageTint();
+    return;
+  }
+
+  const sourceW = video.elt.videoWidth || 640;
+  const sourceH = video.elt.videoHeight || 480;
+
+  const scaleFactor = max(width / sourceW, height / sourceH);
+  const drawW = sourceW * scaleFactor;
+  const drawH = sourceH * scaleFactor;
+  const drawX = (width - drawW) / 2;
+  const drawY = (height - drawH) / 2;
+
   push();
   translate(width, 0);
   scale(-1, 1);
-  image(video, 0, 0, width, height);
+  image(video, drawX, drawY, drawW, drawH);
   pop();
+
+  drawStageTint();
 }
 
-function drawDarkStageOverlay() {
+function drawStageTint() {
   noStroke();
-
-  // 深色半透明压暗，使植物自发光突出
-  fill(3, 9, 12, 120);
+  fill(3, 12, 12, 118);
   rect(0, 0, width, height);
+}
 
-  // 中心墨绿色舞台感
-  let cx = width * 0.5;
-  let cy = height * 0.55;
+function videoPointToCanvas(point) {
+  const sourceW = (video && video.elt && video.elt.videoWidth) || 640;
+  const sourceH = (video && video.elt && video.elt.videoHeight) || 480;
 
-  for (let r = 900; r > 0; r -= 24) {
-    let a = map(r, 900, 0, 0, 52);
-    fill(15, 54, 43, a);
-    ellipse(cx, cy, r * 1.45, r);
-  }
+  const scaleFactor = max(width / sourceW, height / sourceH);
+  const drawW = sourceW * scaleFactor;
+  const drawH = sourceH * scaleFactor;
+  const drawX = (width - drawW) / 2;
+  const drawY = (height - drawH) / 2;
 
-  // 暗角
-  for (let r = 0; r < 280; r += 8) {
-    noFill();
-    stroke(0, 0, 0, map(r, 0, 280, 0, 95));
-    strokeWeight(8);
-    rect(r * -0.5, r * -0.5, width + r, height + r);
-  }
+  return createVector(
+    width - (drawX + point[0] * scaleFactor),
+    drawY + point[1] * scaleFactor
+  );
 }
 
 /* -------------------------------------------------------
-    手势识别
+   手势识别与平滑
 ------------------------------------------------------- */
 
 function getMainHand() {
-  if (!predictions || predictions.length === 0) return null;
-  return predictions[0];
-}
-
-function mirroredPoint(p) {
-  // ml5 handpose landmark: [x, y, z]
-  return createVector(width - p[0], p[1]);
+  return predictions && predictions.length > 0 ? predictions[0] : null;
 }
 
 function analyzeHand(hand) {
-  if (!hand) {
-    gestureText = "等待手掌进入画面";
+  if (!hand || !hand.landmarks || hand.landmarks.length < 21) {
     return {
       hasHand: false,
-      pinch: false,
-      openPalm: false,
-      fist: false,
-      palmUpHigh: false,
-      palmPos: createVector(width / 2, height * 0.65),
-      pinchPos: createVector(width / 2, height * 0.65),
-      growthIntent: 0
+      name: "none",
+      palmX: width * 0.5,
+      palmY: height * 0.7,
+      growthAmount: 0,
+      openPalm: false
     };
   }
 
   const lm = hand.landmarks;
+  const wrist = videoPointToCanvas(lm[0]);
 
-  const wrist = mirroredPoint(lm[0]);
-  const thumbTip = mirroredPoint(lm[4]);
-  const indexTip = mirroredPoint(lm[8]);
-  const middleTip = mirroredPoint(lm[12]);
-  const ringTip = mirroredPoint(lm[16]);
-  const pinkyTip = mirroredPoint(lm[20]);
+  const thumbTip = videoPointToCanvas(lm[4]);
+  const indexMcp = videoPointToCanvas(lm[5]);
+  const middleMcp = videoPointToCanvas(lm[9]);
+  const ringMcp = videoPointToCanvas(lm[13]);
+  const pinkyMcp = videoPointToCanvas(lm[17]);
 
-  const indexMcp = mirroredPoint(lm[5]);
-  const middleMcp = mirroredPoint(lm[9]);
-  const ringMcp = mirroredPoint(lm[13]);
-  const pinkyMcp = mirroredPoint(lm[17]);
-
-  const palmPos = createVector(
+  const palm = createVector(
     (wrist.x + indexMcp.x + middleMcp.x + ringMcp.x + pinkyMcp.x) / 5,
     (wrist.y + indexMcp.y + middleMcp.y + ringMcp.y + pinkyMcp.y) / 5
   );
 
-  const pinchDist = p5.Vector.dist(thumbTip, indexTip);
-  const handScale = max(60, p5.Vector.dist(wrist, middleMcp) * 2.2);
+  const palmWidth = max(40, p5.Vector.dist(indexMcp, pinkyMcp));
+  const pinchDistance = p5.Vector.dist(
+    thumbTip,
+    videoPointToCanvas(lm[8])
+  );
 
-  const pinch = pinchDist < handScale * 0.28;
+  const pinch = pinchDistance < palmWidth * 0.48;
 
-  const tips = [thumbTip, indexTip, middleTip, ringTip, pinkyTip];
-  const avgTipDist = tips.reduce((sum, p) => sum + p5.Vector.dist(p, palmPos), 0) / tips.length;
+  const fingerPairs = [
+    [8, 6],
+    [12, 10],
+    [16, 14],
+    [20, 18]
+  ];
 
-  const fingerSpread =
-    p5.Vector.dist(indexTip, middleTip) +
-    p5.Vector.dist(middleTip, ringTip) +
-    p5.Vector.dist(ringTip, pinkyTip);
+  let extendedCount = 0;
+  let curledCount = 0;
 
-  const openPalm =
-    avgTipDist > handScale * 0.72 &&
-    fingerSpread > handScale * 0.75 &&
-    !pinch;
+  for (const [tipIndex, jointIndex] of fingerPairs) {
+    const tip = videoPointToCanvas(lm[tipIndex]);
+    const joint = videoPointToCanvas(lm[jointIndex]);
+    const tipToWrist = p5.Vector.dist(tip, wrist);
+    const jointToWrist = p5.Vector.dist(joint, wrist);
+    const tipToPalm = p5.Vector.dist(tip, palm);
 
-  const fist =
-    avgTipDist < handScale * 0.58 &&
-    p5.Vector.dist(indexTip, palmPos) < handScale * 0.65 &&
-    p5.Vector.dist(middleTip, palmPos) < handScale * 0.65 &&
-    p5.Vector.dist(ringTip, palmPos) < handScale * 0.65 &&
-    p5.Vector.dist(pinkyTip, palmPos) < handScale * 0.65 &&
-    !openPalm;
+    if (tipToWrist > jointToWrist * 1.1) {
+      extendedCount++;
+    }
 
-  const palmUpHigh = palmPos.y < height * 0.58;
+    if (
+      tipToPalm < palmWidth * 1.55 ||
+      tipToWrist < jointToWrist * 1.03
+    ) {
+      curledCount++;
+    }
+  }
 
-  // 手越高，生长目标越大
-  const growthIntent = constrain(map(palmPos.y, height * 0.75, height * 0.18, 0, 1), 0, 1);
+  const openPalm = extendedCount >= 3 && !pinch;
+  const fist = curledCount >= 3 && extendedCount <= 1 && !pinch;
 
-  let nowGesture = "";
-  if (pinch) nowGesture = "🤏 捏合";
-  else if (openPalm) nowGesture = "🖐 五指张开";
-  else if (fist) nowGesture = "✊ 握拳";
-  else if (palmUpHigh) nowGesture = "✋ 手掌抬高";
-  else nowGesture = "手掌已识别";
+  let name = "hand";
+  if (pinch) name = "pinch";
+  else if (fist) name = "fist";
+  else if (openPalm) name = "open";
 
-  gestureText = nowGesture;
+  const lift = constrain(
+    map(palm.y, height * 0.78, height * 0.2, 0, 1),
+    0,
+    1
+  );
 
   return {
     hasHand: true,
-    pinch,
-    openPalm,
-    fist,
-    palmUpHigh,
-    palmPos,
-    pinchPos: p5.Vector.lerp(thumbTip, indexTip, 0.5),
-    growthIntent
+    name,
+    palmX: palm.x,
+    palmY: palm.y,
+    growthAmount: lift,
+    openPalm
   };
 }
 
-/* -------------------------------------------------------
-    状态机
-------------------------------------------------------- */
+function updateGestureHold(name, now) {
+  if (name !== previousGesture) {
+    previousGesture = name;
+    gestureStartedAt = now;
+  }
 
-function handleStateMachine(g, hand) {
-  const now = millis();
+  currentGesture = name;
+}
 
-  // 再次捏合：清空并重新播种
-  if (g.pinch && now - lastPinchTime > 1100) {
-    garden.resetToSeed(g.pinchPos.x, g.pinchPos.y);
-    butterfly.reset();
-    burst(g.pinchPos.x, g.pinchPos.y, color(180, 255, 210), 28);
-    lastPinchTime = now;
+function gestureHeld(name, durationMs) {
+  return (
+    currentGesture === name &&
+    millis() - gestureStartedAt >= durationMs
+  );
+}
+
+function updateMotion(gesture, dt) {
+  if (!gesture.hasHand) {
+    handMotion = lerp(handMotion, 0, 0.08);
     return;
   }
 
-  if (garden.stage === STAGE.SEED || garden.stage === STAGE.GROWING) {
-    if (g.palmUpHigh) {
-      garden.stage = STAGE.GROWING;
-      garden.baseX = lerp(garden.baseX, g.palmPos.x, 0.025);
-      garden.targetGrowth = max(garden.targetGrowth, g.growthIntent);
-    }
-  }
+  smoothPalmX = lerp(smoothPalmX || gesture.palmX, gesture.palmX, 0.22);
+  smoothPalmY = lerp(smoothPalmY || gesture.palmY, gesture.palmY, 0.22);
 
-  if (garden.stage === STAGE.GROWING) {
-    if (garden.growth > 0.82 && g.openPalm) {
-      garden.stage = STAGE.BLOOM;
-      garden.targetBloom = 1;
-      burst(garden.flowerX(), garden.flowerY(), color(255, 210, 235), 40);
-    }
-  }
+  const deltaX = abs(smoothPalmX - previousPalmX);
+  const speed = dt > 0 ? deltaX / max(dt, 0.016) : 0;
 
-  if (garden.stage === STAGE.BLOOM || garden.stage === STAGE.POLLINATED) {
-    if (g.openPalm) {
-      garden.targetBloom = 1;
-    }
-  }
-
-  if (garden.stage === STAGE.POLLINATED && g.fist) {
-    garden.stage = STAGE.FRUIT;
-    garden.targetFruit = 1;
-    garden.targetBloom = 0;
-    harvestCount++;
-    burst(garden.flowerX(), garden.flowerY(), color(255, 120, 86), 52);
-  }
-
-  // 未授粉握拳不结果，仅轻微反馈
-  if (garden.stage === STAGE.BLOOM && g.fist) {
-    garden.failedPulse = 1;
-  }
-}
-
-function detectClap() {
-  if (!mic) return;
-
-  let level = mic.getLevel();
-  let spike = level - lastLevel;
-
-  clapCooldown = max(0, clapCooldown - deltaTime);
-
-  if (level > 0.16 && spike > 0.055 && clapCooldown <= 0) {
-    if (garden.stage === STAGE.BLOOM) {
-      garden.stage = STAGE.POLLINATED;
-      butterfly.summon(garden.flowerX(), garden.flowerY());
-      burst(width * random(0.2, 0.8), height * random(0.25, 0.55), color(255, 245, 190), 35);
-    } else if (garden.stage === STAGE.POLLINATED) {
-      butterfly.summon(garden.flowerX(), garden.flowerY());
-    }
-
-    clapCooldown = 1300;
-  }
-
-  lastLevel = lerp(lastLevel, level, 0.35);
+  handMotion = lerp(handMotion, constrain(speed / 420, 0, 1), 0.16);
+  previousPalmX = smoothPalmX;
 }
 
 /* -------------------------------------------------------
-    植物系统
+   种植状态机
 ------------------------------------------------------- */
+
+function handlePlantInput(gesture, now, dt) {
+  if (plantIndex >= PLANTS.length) return;
+
+  if (gesture.name !== "pinch") {
+    pinchArmed = true;
+  }
+
+  const canSow =
+    plant.stage === STAGE.EMPTY ||
+    plant.stage === STAGE.SEED;
+
+  if (
+    canSow &&
+    gardenPlants.length < 7 &&
+    pinchArmed &&
+    gestureHeld("pinch", 180) &&
+    now - lastPinchAt > 350
+  ) {
+    const seedX = gesture.hasHand
+      ? constrain(smoothPalmX, width * 0.12, width * 0.88)
+      : width * 0.5;
+
+    if (plant.stage === STAGE.EMPTY) {
+      plant.seedAt(seedX);
+      gardenPlants = [plant];
+    } else {
+      const newPlant = new GardenPlant();
+      newPlant.seedAt(seedX);
+      newPlant.growth = plant.growth;
+      gardenPlants.push(newPlant);
+    }
+
+    pinchArmed = false;
+    lastPinchAt = now;
+
+    burst(seedX, plant.baseY, [190, 255, 190], 10);
+    return;
+  }
+
+  if (plant.stage === STAGE.SEED || plant.stage === STAGE.GROWING) {
+    const handIsHigh =
+      gesture.hasHand &&
+      gesture.palmY < height * 0.82;
+
+    if (gesture.openPalm && handIsHigh) {
+      plant.stage = STAGE.GROWING;
+
+      const lift = gesture.growthAmount;
+      let growthSpeed = 0.11 + lift * 0.25;
+
+      if (PLANTS[plantIndex].type === "sunflower") {
+        growthSpeed *= 0.42 + handMotion * 1.25;
+
+        plant.targetLean = constrain(
+          (smoothPalmX - width * 0.5) / (width * 0.5),
+          -1,
+          1
+        );
+      }
+
+      plant.growth = min(1, plant.growth + growthSpeed * dt);
+
+      if (plant.growth >= 0.98 && gestureHeld("open", 500)) {
+        plant.stage = STAGE.BLOOM;
+        plant.bloom = 0;
+        burst(plant.flowerX(), plant.flowerY(), [255, 220, 240], 20);
+      }
+    }
+  }
+
+  if (
+    plant.stage === STAGE.BLOOM &&
+    PLANTS[plantIndex].type !== "tomato" &&
+    plant.bloom > 0.88
+  ) {
+    plant.stage = STAGE.READY;
+  }
+
+  if (
+    plant.stage === STAGE.POLLINATED &&
+    plant.fruit > 0.88
+  ) {
+    plant.stage = STAGE.READY;
+  }
+
+  if (
+    plant.stage === STAGE.READY &&
+    gestureHeld("fist", 350) &&
+    now - lastHarvestAt > 900
+  ) {
+    harvestPlant();
+    lastHarvestAt = now;
+  }
+}
+
+function updatePlant(dt) {
+  plant.update(dt);
+
+  if (
+    PLANTS[plantIndex] &&
+    PLANTS[plantIndex].type === "sunflower" &&
+    plant.stage >= STAGE.GROWING
+  ) {
+    plant.lean = lerp(plant.lean, plant.targetLean, 0.035);
+  }
+}
+
+function detectClap(dt) {
+  clapCooldown = max(0, clapCooldown - dt * 1000);
+
+  if (!mic || !micReady) return;
+
+  const level = mic.getLevel();
+  audioLevel = lerp(audioLevel, level, 0.35);
+
+  audioBaseline = lerp(
+    audioBaseline,
+    level < audioBaseline + 0.025 ? level : audioBaseline,
+    level < audioBaseline + 0.025 ? 0.035 : 0.008
+  );
+
+  const isClap =
+    level > max(0.13, audioBaseline + 0.075) &&
+    clapCooldown <= 0;
+
+  if (isClap && plant.stage === STAGE.BLOOM) {
+    plant.stage = STAGE.POLLINATED;
+    butterfly.summon(plant.flowerX(), plant.flowerY());
+    burst(plant.flowerX(), plant.flowerY(), [255, 238, 170], 20);
+    clapCooldown = 1100;
+  }
+}
+
+function harvestPlant() {
+  if (!PLANTS[plantIndex]) return;
+
+  harvests[plantIndex]++;
+  burst(plant.flowerX(), plant.flowerY(), [255, 155, 100], 24);
+
+  gardenPlants = [];
+  pinchArmed = true;
+  plantIndex++;
+
+  if (plantIndex < PLANTS.length) {
+    plant.reset();
+  } else {
+    plant.stage = STAGE.READY;
+  }
+
+  butterfly.reset();
+}
+
+function restartGarden() {
+  plantIndex = 0;
+  harvests = [0, 0, 0];
+  gardenPlants = [];
+  pinchArmed = true;
+  plant.reset();
+  butterfly.reset();
+  burstParticles.length = 0;
+}
+
+/* -------------------------------------------------------
+   植物绘制
+------------------------------------------------------- */
+
+function drawPlantGroup() {
+  if (plantIndex >= PLANTS.length) {
+    drawCompleteGlow();
+    return;
+  }
+
+  if (gardenPlants.length === 0) {
+    plant.display();
+    return;
+  }
+
+  for (const sprout of gardenPlants) {
+    sprout.stage = plant.stage;
+    sprout.growth = plant.growth;
+    sprout.bloom = plant.bloom;
+    sprout.fruit = plant.fruit;
+    sprout.lean = plant.lean;
+    sprout.targetLean = plant.targetLean;
+
+    sprout.sway = sin(millis() * 0.0015 + sprout.seed) * 5;
+    sprout.display();
+  }
+}
 
 class GardenPlant {
   constructor() {
-    this.resetAll();
+    this.reset();
   }
 
-  resetAll() {
+  reset() {
     this.stage = STAGE.EMPTY;
-
-    this.baseX = width / 2;
-    this.baseY = height * 0.78;
-
-    this.seedX = this.baseX;
-    this.seedY = this.baseY;
-
+    this.baseX = width * 0.5;
+    this.baseY = height * 0.83;
     this.growth = 0;
-    this.targetGrowth = 0;
-
     this.bloom = 0;
-    this.targetBloom = 0;
-
     this.fruit = 0;
-    this.targetFruit = 0;
-
-    this.pollinatedGlow = 0;
-    this.failedPulse = 0;
-
-    this.swaySeed = random(1000);
+    this.lean = 0;
+    this.targetLean = 0;
+    this.seed = random(1000);
+    this.sway = 0;
   }
 
-  resetToSeed(x, y) {
+  seedAt(x) {
     this.stage = STAGE.SEED;
-
-    this.seedX = x;
-    this.seedY = y;
-
-    this.baseX = x;
-    this.baseY = min(height * 0.84, y + height * 0.18);
-
-    this.growth = 0;
-    this.targetGrowth = 0.08;
-
+    this.baseX = constrain(x, width * 0.12, width * 0.88);
+    this.baseY = height * 0.83;
+    this.growth = 0.02;
     this.bloom = 0;
-    this.targetBloom = 0;
-
     this.fruit = 0;
-    this.targetFruit = 0;
-
-    this.pollinatedGlow = 0;
-    this.failedPulse = 0;
   }
 
-  update() {
-    this.growth = lerp(this.growth, this.targetGrowth, 0.035);
-    this.bloom = lerp(this.bloom, this.targetBloom, 0.04);
-    this.fruit = lerp(this.fruit, this.targetFruit, 0.045);
+  update(dt) {
+    this.sway = sin(millis() * 0.0015 + this.seed) * 5;
 
-    if (this.stage === STAGE.POLLINATED) {
-      this.pollinatedGlow = lerp(this.pollinatedGlow, 1, 0.035);
-    } else {
-      this.pollinatedGlow = lerp(this.pollinatedGlow, 0, 0.04);
+    if (this.stage === STAGE.BLOOM) {
+      this.bloom = min(1, this.bloom + dt * 0.8);
     }
 
-    this.failedPulse = max(0, this.failedPulse - 0.035);
+    if (this.stage === STAGE.POLLINATED) {
+      this.bloom = max(0, this.bloom - dt * 0.35);
+      this.fruit = min(1, this.fruit + dt * 0.8);
+    }
+
+    if (this.stage === STAGE.READY && this.bloom < 0.9) {
+      this.bloom = min(1, this.bloom + dt * 0.6);
+    }
   }
 
   stemHeight() {
-    return lerp(20, min(height * 0.48, 330), easeOutCubic(this.growth));
+    return lerp(18, min(height * 0.42, 310), easeOutCubic(this.growth));
   }
 
   flowerX() {
-    return this.baseX + sin(frameCount * 0.018 + this.swaySeed) * 18 * this.growth;
+    return this.baseX + this.sway + this.lean * 40 * this.growth;
   }
 
   flowerY() {
@@ -398,189 +678,182 @@ class GardenPlant {
   }
 
   display() {
-    if (this.stage === STAGE.EMPTY) return;
+    if (plantIndex >= PLANTS.length || this.stage === STAGE.EMPTY) return;
 
-    this.drawSeed();
-    this.drawStemAndLeaves();
+    const type = PLANTS[plantIndex].type;
 
-    if (this.bloom > 0.01 || this.stage === STAGE.BLOOM || this.stage === STAGE.POLLINATED) {
-      this.drawFlower();
+    if (this.growth < 0.13) {
+      this.drawSeed();
     }
 
-    if (this.fruit > 0.01 || this.stage === STAGE.FRUIT) {
+    if (this.growth > 0.025) {
+      this.drawStem(type);
+      this.drawLeaves(type);
+    }
+
+    if (
+      this.bloom > 0.01 ||
+      this.stage === STAGE.BLOOM ||
+      this.stage === STAGE.READY
+    ) {
+      this.drawFlower(type);
+    }
+
+    if (this.fruit > 0.01 || this.stage === STAGE.POLLINATED) {
       this.drawFruit();
     }
   }
 
   drawSeed() {
-    if (this.growth > 0.28) return;
-
-    const a = map(this.growth, 0, 0.28, 220, 0, true);
-    const x = lerp(this.seedX, this.baseX, easeOutCubic(this.growth * 3));
-    const y = lerp(this.seedY, this.baseY, easeOutCubic(this.growth * 3));
-
-    pushGlow(255, 220, 140, 28, a);
+    const alpha = map(this.growth, 0, 0.13, 220, 0, true);
     noStroke();
-    fill(255, 204, 125, a);
-    ellipse(x, y, 15, 21);
-    popGlow();
+    fill(255, 208, 128, alpha);
+    ellipse(this.baseX, this.baseY, 14, 20);
   }
 
-  drawStemAndLeaves() {
-    if (this.growth <= 0.01) return;
-
-    const h = this.stemHeight();
+  drawStem(type) {
+    const x = this.baseX;
+    const y = this.baseY;
     const topX = this.flowerX();
     const topY = this.flowerY();
-
-    const c1x = this.baseX - 36;
-    const c1y = this.baseY - h * 0.36;
-    const c2x = this.baseX + 28;
-    const c2y = this.baseY - h * 0.72;
-
-    pushGlow(90, 255, 184, 24, 210);
+    const stemHeight = this.stemHeight();
 
     noFill();
-    stroke(105, 255, 190, 210);
-    strokeWeight(7);
-    bezier(this.baseX, this.baseY, c1x, c1y, c2x, c2y, topX, topY);
+    stroke(88, 229, 150, 180);
+    strokeWeight(type === "greens" ? 8 : 6);
+    bezier(
+      x, y,
+      x - 28, y - stemHeight * 0.38,
+      x + 24 + this.lean * 22, y - stemHeight * 0.72,
+      topX, topY
+    );
 
-    stroke(195, 255, 224, 110);
-    strokeWeight(2.2);
-    bezier(this.baseX, this.baseY, c1x, c1y, c2x, c2y, topX, topY);
-
-    popGlow();
-
-    this.drawLeaf(0.34, -1, 55 * this.growth);
-    this.drawLeaf(0.55, 1, 68 * this.growth);
-    this.drawLeaf(0.73, -1, 50 * this.growth);
+    stroke(193, 255, 215, 100);
+    strokeWeight(2);
+    bezier(
+      x, y,
+      x - 28, y - stemHeight * 0.38,
+      x + 24 + this.lean * 22, y - stemHeight * 0.72,
+      topX, topY
+    );
   }
 
-  pointOnStem(t) {
-    const h = this.stemHeight();
-    const topX = this.flowerX();
-    const topY = this.flowerY();
+  drawLeaves(type) {
+    const leafCount = type === "greens" ? 5 : 3;
+    const maxLength = type === "greens" ? 78 : 58;
 
-    const c1x = this.baseX - 36;
-    const c1y = this.baseY - h * 0.36;
-    const c2x = this.baseX + 28;
-    const c2y = this.baseY - h * 0.72;
+    for (let i = 0; i < leafCount; i++) {
+      const t = 0.28 + i * (0.42 / max(1, leafCount - 1));
+      if (this.growth < t * 0.7) continue;
 
-    const x = bezierPoint(this.baseX, c1x, c2x, topX, t);
-    const y = bezierPoint(this.baseY, c1y, c2y, topY, t);
-    return createVector(x, y);
+      const x = lerp(this.baseX, this.flowerX(), t);
+      const y = lerp(this.baseY, this.flowerY(), t);
+      const side = i % 2 === 0 ? -1 : 1;
+      const length =
+        maxLength * constrain((this.growth - t * 0.55) * 2.4, 0, 1);
+
+      push();
+      translate(x, y);
+      rotate(side * -0.55 + this.sway * 0.008);
+
+      noStroke();
+      fill(
+        type === "greens"
+          ? color(91, 214, 132, 190)
+          : color(76, 204, 131, 175)
+      );
+      ellipse(
+        side * length * 0.45,
+        -length * 0.17,
+        length,
+        length * 0.36
+      );
+
+      stroke(205, 255, 220, 100);
+      strokeWeight(1);
+      line(0, 0, side * length * 0.85, -length * 0.16);
+      pop();
+    }
   }
 
-  drawLeaf(t, dir, size) {
-    if (this.growth < t * 0.75) return;
-
-    let p = this.pointOnStem(t);
-    let open = constrain(map(this.growth, t * 0.75, t + 0.2, 0, 1), 0, 1);
-    let len = size * easeOutCubic(open);
-    let ang = dir < 0 ? -PI * 0.88 : -PI * 0.12;
-
-    push();
-    translate(p.x, p.y);
-    rotate(ang + sin(frameCount * 0.018 + t * 10) * 0.08);
-
-    pushGlow(80, 255, 180, 20, 160);
-    noStroke();
-    fill(88, 230, 155, 120);
-    beginShape();
-    vertex(0, 0);
-    bezierVertex(len * 0.34, -len * 0.32, len * 0.78, -len * 0.22, len, 0);
-    bezierVertex(len * 0.65, len * 0.25, len * 0.22, len * 0.22, 0, 0);
-    endShape(CLOSE);
-
-    stroke(200, 255, 225, 90);
-    strokeWeight(1);
-    line(0, 0, len * 0.88, 0);
-    popGlow();
-
-    pop();
-  }
-
-  drawFlower() {
+  drawFlower(type) {
     const x = this.flowerX();
     const y = this.flowerY();
 
-    const b = easeOutCubic(this.bloom);
-    const flowerAlpha = 235 * b * (1 - this.fruit * 0.8);
-    if (flowerAlpha <= 2) return;
+    const amount =
+      type === "tomato" && this.stage === STAGE.POLLINATED
+        ? 1 - this.fruit
+        : this.bloom;
 
-    const pulse = 1 + sin(frameCount * 0.045) * 0.04;
-    const failShake = this.failedPulse * sin(frameCount * 0.8) * 5;
+    const open = constrain(amount, 0, 1);
+    if (open <= 0.01) return;
 
     push();
-    translate(x + failShake, y);
+    translate(x, y);
 
-    pushGlow(255, 190, 230, 42 + this.pollinatedGlow * 22, flowerAlpha);
+    const petalColor =
+      type === "sunflower"
+        ? [255, 206, 91]
+        : type === "tomato"
+          ? [255, 240, 231]
+          : [255, 218, 239];
 
     noStroke();
+    fill(petalColor[0], petalColor[1], petalColor[2], 38);
+    ellipse(0, 0, 76 * open, 76 * open);
 
-    // 花瓣光晕
-    fill(255, 205, 232, 28 * b);
-    ellipse(0, 0, 118 * b, 118 * b);
+    const petalCount = type === "sunflower" ? 12 : 7;
+    const petalLength = type === "sunflower" ? 27 : 22;
+    const petalWidth = type === "sunflower" ? 12 : 16;
 
-    for (let i = 0; i < 7; i++) {
-      let a = TWO_PI * i / 7 + frameCount * 0.002;
-      let px = cos(a) * 24 * b;
-      let py = sin(a) * 24 * b;
-
+    for (let i = 0; i < petalCount; i++) {
+      const angle = TWO_PI * i / petalCount;
       push();
-      translate(px, py);
-      rotate(a);
-      fill(255, 224, 242, flowerAlpha);
-      ellipse(18 * b * pulse, 0, 38 * b, 18 * b);
+      rotate(angle);
+      fill(petalColor[0], petalColor[1], petalColor[2], 225);
+      ellipse(
+        0,
+        -petalLength * 0.52 * open,
+        petalWidth * open,
+        petalLength * open
+      );
       pop();
     }
 
-    fill(255, 246, 190, flowerAlpha);
-    ellipse(0, 0, 20 * b, 20 * b);
-
-    if (this.pollinatedGlow > 0.01) {
-      fill(255, 238, 150, 80 * this.pollinatedGlow);
-      ellipse(0, 0, 60 * this.pollinatedGlow, 60 * this.pollinatedGlow);
-    }
-
-    popGlow();
+    fill(type === "sunflower" ? color(111, 71, 34) : color(255, 239, 177));
+    ellipse(0, 0, 19 * open, 19 * open);
     pop();
   }
 
   drawFruit() {
+    const amount = constrain(this.fruit, 0, 1);
     const x = this.flowerX();
-    const y = this.flowerY();
-    const f = easeOutCubic(this.fruit);
-
-    if (f <= 0.01) return;
-
-    push();
-    translate(x, y + 10 * f);
-
-    pushGlow(255, 96, 62, 50, 240);
+    const y = this.flowerY() + 12;
 
     noStroke();
+    fill(236, 70, 61, 240);
+    ellipse(x, y, 48 * amount, 46 * amount);
 
-    fill(255, 80, 55, 230);
-    ellipse(0, 12, 58 * f, 54 * f);
+    fill(255, 151, 104, 150);
+    ellipse(
+      x - 10 * amount,
+      y - 9 * amount,
+      14 * amount,
+      10 * amount
+    );
 
-    fill(255, 142, 92, 115);
-    ellipse(-12 * f, 2 * f, 20 * f, 14 * f);
-
-    fill(255, 190, 110, 55);
-    ellipse(0, 12, 86 * f, 76 * f);
-
-    // 番茄蒂
-    fill(80, 230, 140, 210);
+    fill(87, 205, 111, 230);
     for (let i = 0; i < 5; i++) {
       push();
+      translate(x, y - 18 * amount);
       rotate(TWO_PI * i / 5);
-      triangle(0, -16 * f, -5 * f, -3 * f, 5 * f, -3 * f);
+      triangle(
+        0, -6 * amount,
+        -4 * amount, 5 * amount,
+        4 * amount, 5 * amount
+      );
       pop();
     }
-
-    popGlow();
-    pop();
   }
 }
 
@@ -595,361 +868,329 @@ class Butterfly {
 
   reset() {
     this.active = false;
-    this.arrived = false;
-    this.x = -100;
-    this.y = height * 0.3;
-    this.tx = width / 2;
-    this.ty = height / 2;
-    this.t = 0;
-    this.seed = random(999);
+    this.x = -40;
+    this.y = height * 0.35;
+    this.targetX = width * 0.5;
+    this.targetY = height * 0.4;
+    this.life = 0;
+    this.seed = random(1000);
   }
 
   summon(x, y) {
     this.active = true;
-    this.arrived = false;
-
-    this.x = random() < 0.5 ? -80 : width + 80;
-    this.y = random(height * 0.18, height * 0.58);
-
-    this.tx = x;
-    this.ty = y - 20;
-
-    this.t = 0;
-    this.seed = random(999);
+    this.x = random() < 0.5 ? -35 : width + 35;
+    this.y = random(height * 0.2, height * 0.55);
+    this.targetX = x;
+    this.targetY = y - 20;
+    this.life = 0;
   }
 
-  update(plant) {
+  update(dt, targetPlant) {
     if (!this.active) return;
 
-    this.tx = lerp(this.tx, plant.flowerX(), 0.04);
-    this.ty = lerp(this.ty, plant.flowerY() - 18, 0.04);
+    this.life += dt;
+    this.targetX = lerp(this.targetX, targetPlant.flowerX(), 0.04);
+    this.targetY = lerp(this.targetY, targetPlant.flowerY() - 20, 0.04);
 
-    this.t += 0.012;
-
-    const ease = easeOutCubic(constrain(this.t, 0, 1));
-
-    const nx = noise(this.seed + frameCount * 0.01) - 0.5;
-    const ny = noise(this.seed + 80 + frameCount * 0.012) - 0.5;
-
-    this.x = lerp(this.x, this.tx, 0.025 + ease * 0.025) + nx * 3;
-    this.y = lerp(this.y, this.ty, 0.025 + ease * 0.025) + ny * 3;
-
-    if (dist(this.x, this.y, this.tx, this.ty) < 24) {
-      this.arrived = true;
-    }
+    const wobble = sin(millis() * 0.002 + this.seed) * 2;
+    this.x = lerp(this.x, this.targetX, 0.025);
+    this.y = lerp(this.y, this.targetY, 0.025) + wobble * dt * 8;
   }
 
   display() {
     if (!this.active) return;
 
-    const flap = sin(frameCount * 0.32) * 0.5 + 0.5;
-    const wing = lerp(12, 28, flap);
-
-    push();
-    translate(this.x, this.y);
-
-    pushGlow(255, 228, 160, 26, 200);
-
+    const flap = sin(millis() * 0.018) * 4;
     noStroke();
 
-    fill(255, 220, 150, 165);
-    ellipse(-wing * 0.42, -4, wing, 20);
-    ellipse(wing * 0.42, -4, wing, 20);
+    fill(255, 226, 164, 190);
+    ellipse(this.x - 6, this.y - 2, 15, 10 + flap);
+    ellipse(this.x + 6, this.y - 2, 15, 10 - flap);
 
-    fill(255, 245, 210, 125);
-    ellipse(-wing * 0.32, 7, wing * 0.72, 15);
-    ellipse(wing * 0.32, 7, wing * 0.72, 15);
-
-    fill(70, 45, 35, 210);
-    ellipse(0, 0, 5, 22);
-
-    stroke(255, 235, 180, 135);
-    strokeWeight(1);
-    line(0, -8, -7, -18);
-    line(0, -8, 7, -18);
-
-    popGlow();
-    pop();
+    fill(70, 53, 44, 190);
+    ellipse(this.x, this.y, 3, 14);
   }
 }
 
 /* -------------------------------------------------------
-   粒子与花瓣
+   粒子
 ------------------------------------------------------- */
 
-class GlowParticle {
-  constructor() {
-    this.reset(true);
+class AmbientParticle {
+  constructor(randomY = false) {
+    this.reset(randomY);
   }
 
-  reset(initial = false) {
+  reset(randomY = false) {
     this.x = random(width);
-    this.y = initial ? random(height) : height + random(40);
-    this.vx = random(-0.18, 0.18);
-    this.vy = random(-0.65, -0.16);
-    this.r = random(1.2, 3.6);
-    this.life = random(0.4, 1);
-    this.kind = random() < 0.55 ? "warm" : "cool";
-    this.seed = random(999);
-  }
-
-  update() {
-    this.x += this.vx + sin(frameCount * 0.01 + this.seed) * 0.12;
-    this.y += this.vy;
-    this.life -= 0.0015;
-
-    if (this.y < -20 || this.life <= 0) {
-      this.reset(false);
-    }
-  }
-
-  display() {
-    let a = 130 * this.life;
-    if (this.kind === "warm") {
-      pushGlow(255, 220, 120, 16, a);
-      fill(255, 224, 145, a);
-    } else {
-      pushGlow(220, 255, 250, 14, a);
-      fill(230, 255, 252, a);
-    }
-
-    noStroke();
-    ellipse(this.x, this.y, this.r, this.r);
-    popGlow();
-  }
-}
-
-class FloatingPetal {
-  constructor() {
-    this.reset(true);
-  }
-
-  reset(initial = false) {
-    this.x = random(width);
-    this.y = initial ? random(height) : random(-120, -20);
-    this.vx = random(-0.25, 0.25);
-    this.vy = random(0.08, 0.38);
-    this.s = random(10, 24);
-    this.a = random(20, 58);
+    this.y = randomY ? random(height) : height + random(10, 60);
+    this.vx = random(-0.12, 0.12);
+    this.vy = random(-0.48, -0.12);
+    this.size = random(1.3, 3);
+    this.alpha = random(55, 130);
+    this.warm = random() > 0.5;
     this.seed = random(1000);
   }
 
-  update() {
-    this.x += this.vx + sin(frameCount * 0.008 + this.seed) * 0.22;
-    this.y += this.vy;
-    if (this.y > height + 80) this.reset(false);
+  update(dt) {
+    this.x +=
+      (this.vx + sin(millis() * 0.001 + this.seed) * 0.06) *
+      dt * 30;
+    this.y += this.vy * dt * 30;
+
+    if (this.y < -10) this.reset(false);
   }
 
   display() {
-    push();
-    translate(this.x, this.y);
-    rotate(sin(frameCount * 0.01 + this.seed) * 0.9);
-
-    pushGlow(255, 205, 230, 12, this.a);
     noStroke();
-    fill(255, 218, 236, this.a);
-    ellipse(0, 0, this.s, this.s * 0.42);
-    popGlow();
 
-    pop();
-  }
-}
+    if (this.warm) {
+      fill(255, 222, 145, this.alpha);
+    } else {
+      fill(219, 255, 238, this.alpha);
+    }
 
-function updateAmbientParticles() {
-  for (let p of particles) {
-    p.update();
-    p.display();
-  }
-
-  for (let p of petals) {
-    p.update();
-    p.display();
-  }
-}
-
-function burst(x, y, c, count = 30) {
-  for (let i = 0; i < count; i++) {
-    particles.push(new BurstParticle(x, y, c));
-  }
-
-  // 避免粒子无限增长
-  if (particles.length > 180) {
-    particles.splice(0, particles.length - 180);
+    ellipse(this.x, this.y, this.size, this.size);
   }
 }
 
 class BurstParticle {
-  constructor(x, y, c) {
+  constructor(x, y, rgb) {
     this.x = x;
     this.y = y;
-    const a = random(TWO_PI);
-    const s = random(0.8, 4.2);
-    this.vx = cos(a) * s;
-    this.vy = sin(a) * s;
-    this.r = random(2, 5);
+
+    const angle = random(TWO_PI);
+    const speed = random(25, 115);
+
+    this.vx = cos(angle) * speed;
+    this.vy = sin(angle) * speed;
     this.life = 1;
-    this.c = c;
+    this.size = random(2, 4);
+    this.rgb = rgb;
   }
 
-  update() {
-    this.x += this.vx;
-    this.y += this.vy;
+  update(dt) {
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
     this.vx *= 0.96;
     this.vy *= 0.96;
-    this.vy -= 0.006;
-    this.life -= 0.025;
-
-    if (this.life <= 0) {
-      this.resetAsAmbient();
-    }
-  }
-
-  resetAsAmbient() {
-    this.x = random(width);
-    this.y = height + random(30);
-    this.vx = random(-0.18, 0.18);
-    this.vy = random(-0.65, -0.16);
-    this.r = random(1.2, 3.2);
-    this.life = random(0.5, 1);
-    this.c = random() < 0.5 ? color(255, 224, 145) : color(230, 255, 252);
+    this.vy -= 8 * dt;
+    this.life -= dt * 1.15;
   }
 
   display() {
-    let rr = red(this.c);
-    let gg = green(this.c);
-    let bb = blue(this.c);
-    let a = 180 * this.life;
-
-    pushGlow(rr, gg, bb, 18, a);
     noStroke();
-    fill(rr, gg, bb, a);
-    ellipse(this.x, this.y, this.r, this.r);
-    popGlow();
+    fill(
+      this.rgb[0],
+      this.rgb[1],
+      this.rgb[2],
+      190 * this.life
+    );
+    ellipse(this.x, this.y, this.size, this.size);
+  }
+}
+
+function burst(x, y, rgb, count = 20) {
+  for (let i = 0; i < count; i++) {
+    burstParticles.push(new BurstParticle(x, y, rgb));
+  }
+
+  if (burstParticles.length > 100) {
+    burstParticles.splice(0, burstParticles.length - 100);
+  }
+}
+
+function drawAmbientParticles(dt) {
+  for (const particle of ambientParticles) {
+    particle.update(dt);
+    particle.display();
+  }
+
+  for (let i = burstParticles.length - 1; i >= 0; i--) {
+    const particle = burstParticles[i];
+    particle.update(dt);
+    particle.display();
+
+    if (particle.life <= 0) {
+      burstParticles.splice(i, 1);
+    }
   }
 }
 
 /* -------------------------------------------------------
-    显示辅助信息
+   提示与图鉴
 ------------------------------------------------------- */
 
-function displayHarvestBook() {
-  push();
-  textAlign(RIGHT, TOP);
-  textSize(13);
-  noStroke();
-  fill(230, 255, 244, 130);
-  text(`菜园图鉴：番茄 × ${harvestCount}`, width - 24, 24);
-  pop();
+function updateHint(gesture) {
+  const now = millis();
+  if (now - lastHintUpdate < 160) return;
+  lastHintUpdate = now;
+
+  let title = "掌上菜园";
+  let line = "";
+  let small = "";
+
+  if (permissionError) {
+    line = permissionError;
+    small = "请确认浏览器权限，并通过 HTTPS 或 localhost 打开页面。";
+  } else if (!cameraReady) {
+    line = "正在等待摄像头画面……";
+    small = "请在浏览器弹窗中允许摄像头权限。";
+  } else if (!modelReady) {
+    line = "正在加载手势识别模型……";
+    small = "第一次加载可能需要稍等片刻。";
+  } else if (plantIndex >= PLANTS.length) {
+    title = "菜园完成";
+    line = "三种植物都已收获，感谢你照料这座小菜园。";
+    small =
+      `图鉴：小青菜 ${harvests[0]} · 向日葵 ${harvests[1]} · 番茄 ${harvests[2]}`;
+  } else {
+    const current = PLANTS[plantIndex];
+    title = `${current.emoji} 第 ${plantIndex + 1} 阶段 · ${current.name}`;
+
+    if (plant.stage === STAGE.EMPTY) {
+      line = "🤏 捏合一次播下一颗种子，松开后可以继续播";
+      small = getHandStatus(gesture);
+    } else if (
+      plant.stage === STAGE.SEED ||
+      plant.stage === STAGE.GROWING
+    ) {
+      const percent = floor(plant.growth * 100);
+      line =
+        `已播种 ${gardenPlants.length} 颗 · 张开手掌并抬高，统一生长 ${percent}%`;
+
+      if (gardenPlants.length >= 7) {
+        small = "这一批已达到播种数量上限，张开手掌开始生长。";
+      } else if (current.type === "sunflower") {
+        small =
+          "继续捏合可以在不同位置播种；左右移动手掌可引导向日葵。";
+      } else {
+        small =
+          "继续捏合可以在不同位置播种；完成后张开手掌开始生长。";
+      }
+    } else if (
+      plant.stage === STAGE.BLOOM &&
+      current.type === "tomato"
+    ) {
+      line = "👏 轻轻拍一下手，邀请蝴蝶为番茄授粉";
+      small = micReady
+        ? "如果没有反应，可以稍微靠近麦克风拍手。"
+        : "麦克风不可用：请检查浏览器麦克风权限。";
+    } else if (plant.stage === STAGE.BLOOM) {
+      line = "这一批植物正在绽放……";
+      small = "稍等片刻，花朵绽放后握拳即可收获。";
+    } else if (plant.stage === STAGE.POLLINATED) {
+      line = "蝴蝶正在授粉，番茄慢慢成熟……";
+      small = "授粉完成后，握拳收获这一批番茄。";
+    } else if (plant.stage === STAGE.READY) {
+      line = "✊ 完全握拳，收获这一批成熟的植物";
+      small = "收获后，可以开始种植下一种植物。";
+    }
+  }
+
+  setHint(title, line, small);
 }
 
-function displayGestureDebug(g) {
+function getHandStatus(gesture) {
+  if (!gesture.hasHand) {
+    return "请把手放入画面中央，并尽量露出完整手掌。";
+  }
+
+  const labels = {
+    pinch: "已识别到捏合手势。",
+    open: "已识别到张开的手掌。",
+    fist: "已识别到握拳。",
+    hand: "已识别到手掌。",
+    none: "请把手放入画面中央。"
+  };
+
+  return labels[gesture.name] || "慢慢做出手势，让植物感受到你的动作。";
+}
+
+function setHint(title, line, small) {
+  const key = `${title}|${line}|${small}`;
+  if (key === hintCache) return;
+
+  hintCache = key;
+  select("#hintTitle").html(title);
+  select("#hintLine").html(line);
+  select("#hintSmall").html(small);
+}
+
+function drawBook() {
+  if (!started) return;
+
   push();
-  textAlign(LEFT, TOP);
-  textSize(13);
   noStroke();
-  fill(230, 255, 244, 115);
+  fill(235, 255, 242, 190);
+  textAlign(RIGHT, TOP);
+  textSize(width < 600 ? 12 : 14);
 
-  let stageName = [
-    "空园",
-    "种子",
-    "生长",
-    "开花",
-    "已授粉",
-    "结果"
-  ][garden.stage];
+  const bookText =
+    `菜园图鉴　🥬 ${harvests[0]}　🌻 ${harvests[1]}　🍅 ${harvests[2]}`;
 
-  text(`${gestureText}　｜　阶段：${stageName}`, 24, 24);
+  text(bookText, width - 16, 16);
   pop();
+
+  if (plantIndex >= PLANTS.length) {
+    push();
+    noStroke();
+    fill(220, 255, 230, 90);
+    textAlign(CENTER, BOTTOM);
+    textSize(12);
+    text("轻触画面，重新开始", width / 2, height - 115);
+    pop();
+  }
+}
+
+function drawCompleteGlow() {
+  const pulse = 1 + sin(millis() * 0.002) * 0.05;
+
+  noStroke();
+  fill(180, 255, 205, 110);
+  ellipse(width * 0.5, height * 0.44, 100 * pulse, 100 * pulse);
 }
 
 /* -------------------------------------------------------
-    工具函数
+   工具与事件
 ------------------------------------------------------- */
-
-function pushGlow(r, g, b, blur = 24, alpha = 180) {
-  drawingContext.save();
-  drawingContext.shadowBlur = blur;
-  drawingContext.shadowColor = `rgba(${r}, ${g}, ${b}, ${alpha / 255})`;
-}
-
-function popGlow() {
-  drawingContext.restore();
-}
 
 function easeOutCubic(x) {
   x = constrain(x, 0, 1);
   return 1 - pow(1 - x, 3);
 }
 
-function mousePressed() {
-  // 浏览器音频策略：点击任意位置恢复音频上下文
-  userStartAudio();
-  if (mic) mic.start();
-}
+function windowResized() {
+  resizeCanvas(windowWidth, windowHeight);
 
-function touchStarted() {
-  userStartAudio();
-  if (mic) mic.start();
-  return false;
-}
+  if (plant) {
+    plant.baseY = height * 0.83;
 
-function updateDynamicHint(g) {
-  if (!hintDiv) return;
-
-  let title = "Palm Garden 掌上菜园";
-  let line = "";
-  let small = "";
-
-  let handCount = predictions ? predictions.length : 0;
-  let handStatus = "";
-
-  if (!modelReady) {
-    handStatus = "手势模型加载中";
-  } else if (handCount === 0) {
-    handStatus = "未识别到手";
-  } else {
-    handStatus = `已识别到手：${gestureText}`;
-  }
-
-  if (garden.stage === STAGE.EMPTY) {
-    line = "第 1 步：🤏 拇指和食指捏在一起，播种";
-    small = `${handStatus}｜请把手放到画面中央，露出完整手掌`;
-  }
-
-  else if (garden.stage === STAGE.SEED) {
-    line = "第 2 步：✋ 张开手掌，并抬到画面上半区，幼苗会生长";
-    small = `${handStatus}｜不是挥手，要让整只手掌清楚出现在画面中`;
-  }
-
-  else if (garden.stage === STAGE.GROWING) {
-    let percent = floor(garden.growth * 100);
-    if (garden.growth < 0.82) {
-      line = `第 2 步：✋ 继续把手掌往上抬，植物正在生长 ${percent}%`;
-      small = `${handStatus}｜手越高，植物越高`;
-    } else {
-      line = "第 3 步：🖐 五指完全张开，让花朵绽放";
-      small = `${handStatus}｜手指之间尽量分开，掌心面对摄像头`;
+    if (plant.stage === STAGE.EMPTY) {
+      plant.baseX = width * 0.5;
     }
   }
 
-  else if (garden.stage === STAGE.BLOOM) {
-    line = "第 4 步：👏 拍一下手，召唤蝴蝶授粉";
-    small = `${handStatus}｜如果没有反应，请先点击页面一次再拍手`;
+  for (const sprout of gardenPlants) {
+    sprout.baseY = height * 0.83;
+    sprout.baseX = constrain(
+      sprout.baseX,
+      width * 0.12,
+      width * 0.88
+    );
+  }
+}
+
+function mousePressed() {
+  if (started && plantIndex >= PLANTS.length) {
+    restartGarden();
+  }
+}
+
+function touchStarted() {
+  if (started && plantIndex >= PLANTS.length) {
+    restartGarden();
   }
 
-  else if (garden.stage === STAGE.POLLINATED) {
-    line = "第 5 步：✊ 完全握拳，番茄会成熟结果";
-    small = `${handStatus}｜五根手指尽量收回掌心`;
-  }
-
-  else if (garden.stage === STAGE.FRUIT) {
-    line = "收获完成：🍅 再次 🤏 捏合，可以重新种下一棵";
-    small = `${handStatus}｜菜园图鉴已记录一次收获`;
-  }
-
-  hintDiv.html(`
-    <div class="title">${title}</div>
-    <div class="line">${line}</div>
-    <div class="small">${small}</div>
-  `);
+  return true;
 }

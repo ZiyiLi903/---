@@ -1,26 +1,255 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>掌上菜园 Palm Garden</title>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#ffffff">
+  <title>掌上菜园</title>
 
-<link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css">
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/p5.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/addons/p5.sound.min.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
 
-<!-- 使用较稳定的 ml5 0.12.x Handpose API -->
-<script src="https://unpkg.com/ml5@0.12.2/dist/ml5.min.js"></script>
+    body {
+      margin: 0;
+      background: #fff;
+      color: #293b32;
+      font-family: "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    }
+
+    #stage {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      overflow: hidden;
+      background: #fff;
+    }
+
+    #stage canvas {
+      display: block;
+    }
+
+    .is-hidden {
+      display: none !important;
+    }
+
+    /* 左上角颜色面板 */
+    #colorPanel {
+      position: fixed;
+      z-index: 5;
+      top: 16px;
+      left: 16px;
+      width: 190px;
+      padding: 14px;
+      border: 1px solid #e6eee7;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.94);
+      box-shadow: 0 8px 28px rgba(45, 80, 52, 0.10);
+    }
+
+    #colorPanel strong {
+      display: block;
+      margin-bottom: 8px;
+      font-size: 14px;
+    }
+
+    #petalColor {
+      width: 100%;
+      height: 38px;
+      padding: 3px;
+      border: 1px solid #dce8dd;
+      border-radius: 10px;
+      background: #fff;
+      cursor: pointer;
+    }
+
+    #colorNote {
+      margin-top: 6px;
+      color: #7a8a7d;
+      font-size: 11px;
+      line-height: 1.5;
+    }
+
+    /* 可拖动摄像头浮窗 */
+    #cameraWindow {
+      position: fixed;
+      z-index: 6;
+      top: 16px;
+      right: 16px;
+      width: 240px;
+      overflow: hidden;
+      border: 1px solid #e4ece5;
+      border-radius: 16px;
+      background: #fff;
+      box-shadow: 0 8px 28px rgba(45, 80, 52, 0.12);
+    }
+
+    #cameraHeader {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 34px;
+      padding: 0 11px;
+      background: #f4f8f4;
+      color: #48624d;
+      font-size: 12px;
+      cursor: grab;
+      user-select: none;
+      touch-action: none;
+    }
+
+    #cameraHeader:active {
+      cursor: grabbing;
+    }
+
+    #cameraStatus {
+      color: #829183;
+      font-size: 10px;
+    }
+
+    #cameraView {
+      position: relative;
+      width: 100%;
+      height: 158px;
+      overflow: hidden;
+      background: #f0f3f0;
+    }
+
+    #cameraView video {
+      position: absolute;
+      inset: 0;
+      width: 100% !important;
+      height: 100% !important;
+      object-fit: cover;
+      transform: scaleX(-1);
+    }
+
+    #handOverlay {
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    /* 提示信息 */
+    #gameHud {
+      position: fixed;
+      z-index: 3;
+      left: 50%;
+      bottom: 22px;
+      width: min(560px, calc(100% - 32px));
+      padding: 12px 18px;
+      border: 1px solid #e6eee7;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.92);
+      box-shadow: 0 6px 24px rgba(45, 80, 52, 0.08);
+      text-align: center;
+      transform: translateX(-50%);
+      pointer-events: none;
+    }
+
+    #hintTitle {
+      margin-bottom: 4px;
+      color: #385d40;
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    #hintLine {
+      color: #405248;
+      font-size: 14px;
+    }
+
+    #hintSmall {
+      margin-top: 4px;
+      color: #87938a;
+      font-size: 12px;
+    }
+
+    #startButton:disabled {
+      opacity: 0.65;
+      cursor: wait;
+    }
+
+    @media (max-width: 600px) {
+      #colorPanel {
+        top: 10px;
+        left: 10px;
+        width: 145px;
+        padding: 10px;
+      }
+
+      #cameraWindow {
+        top: 10px;
+        right: 10px;
+        width: 175px;
+      }
+
+      #cameraView {
+        height: 116px;
+      }
+
+      #gameHud {
+        bottom: 12px;
+      }
+    }
+  </style>
 </head>
 
 <body>
-<div id="hint">
-    <div class="title">Palm Garden 掌上菜园</div>
-    <div class="line">正在加载手势识别...</div>
-    <div class="small">请允许摄像头与麦克风权限</div>
-</div>
+  <main id="stage" aria-label="掌上菜园画面"></main>
 
-<script src="sketch.js"></script>
+  <section id="colorPanel">
+    <strong>🎨 花朵颜色</strong>
+    <input id="petalColor" type="color" value="#ff83a8" aria-label="选择花朵颜色">
+    <div id="colorNote">选择颜色后，花瓣会立即变化</div>
+  </section>
+
+  <section id="cameraWindow">
+    <div id="cameraHeader">
+      <span>✋ 手部追踪 · 拖动这里移动</span>
+      <span id="cameraStatus">等待摄像头</span>
+    </div>
+    <div id="cameraView">
+      <canvas id="handOverlay"></canvas>
+    </div>
+  </section>
+
+  <section id="landing" class="landing">
+    <div class="welcome-card">
+      <div class="eyebrow">A LITTLE GARDEN IN YOUR HANDS</div>
+      <h1>掌上菜园</h1>
+      <p class="subtitle">在白色画布上，种下一座会生长的小菜园。</p>
+
+      <div class="guide">
+        <h2>手势说明</h2>
+        <div class="guide-row"><span>🤏</span><span>捏合播种，松开后可以继续播种</span></div>
+        <div class="guide-row"><span>🖐</span><span>张开手掌并抬高，让植物生长</span></div>
+        <div class="guide-row"><span>👏</span><span>番茄开花后拍手，帮助它授粉</span></div>
+        <div class="guide-row"><span>✊</span><span>植物成熟后握拳收获</span></div>
+      </div>
+
+      <button id="startButton" type="button">开始种植 →</button>
+      <p id="startStatus" class="start-status">
+        请允许使用摄像头；番茄授粉需要麦克风。
+      </p>
+    </div>
+  </section>
+
+  <section id="gameHud" aria-live="polite">
+    <div id="hintTitle">掌上菜园</div>
+    <div id="hintLine">准备开始种植</div>
+    <div id="hintSmall"></div>
+  </section>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/p5.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/addons/p5.sound.min.js"></script>
+  <script src="https://unpkg.com/ml5@0.12.2/dist/ml5.min.js"></script>
+  <script src="sketch.js"></script>
 </body>
 </html>

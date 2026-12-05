@@ -1,60 +1,293 @@
+:root {
+  --page-green: #eaf4e8;
+  --card-white: #fffdf7;
+  --leaf-dark: #2f503b;
+  --text-muted: #758474;
+  --sprout: #b8d96b;
+  --sprout-hover: #a6ca56;
+}
+
+* {
+  box-sizing: border-box;
+}
+
 html,
 body {
-    margin: 0;
-    padding: 0;
-    overflow: hidden;
-    background: radial-gradient(circle at center, #10251f 0%, #071114 48%, #020406 100%);
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  font-family:
+    -apple-system,
+    BlinkMacSystemFont,
+    "PingFang SC",
+    "Microsoft YaHei",
+    sans-serif;
 }
 
-canvas {
-    display: block;
+body {
+  background: #07110f;
 }
 
-#hint {
-    position: fixed;
-    left: 50%;
-    bottom: 28px;
-    transform: translateX(-50%);
-    z-index: 10;
-    padding: 12px 20px;
-    color: rgba(235, 255, 244, 0.86);
-    background: rgba(0, 16, 18, 0.28);
-    border: 1px solid rgba(180, 255, 225, 0.14);
-    border-radius: 999px;
-    backdrop-filter: blur(10px);
-    box-shadow: 0 0 24px rgba(110, 255, 190, 0.08);
-    text-align: center;
-    pointer-events: none;
-    user-select: none;
+#stage {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  display: none;
+  background: #07110f;
 }
 
-#hint .title {
-    font-size: 14px;
-    letter-spacing: 0.08em;
-    margin-bottom: 4px;
-    color: rgba(230, 255, 245, 0.95);
+#stage canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
-#hint .line {
+/* 欢迎页 */
+.landing {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  overflow-y: auto;
+  padding: 28px 18px;
+  background:
+    radial-gradient(ellipse at 18% 18%, rgba(255, 255, 255, 0.8), transparent 36%),
+    radial-gradient(ellipse at 82% 82%, rgba(194, 222, 178, 0.34), transparent 35%),
+    var(--page-green);
+  transition: opacity 500ms ease, visibility 500ms ease;
+}
+
+.landing.is-hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.welcome-card {
+  position: relative;
+  width: min(100%, 510px);
+  padding: 38px 42px 28px;
+  overflow: hidden;
+  border: 1px solid rgba(83, 119, 80, 0.12);
+  border-radius: 28px;
+  background: var(--card-white);
+  box-shadow:
+    0 22px 70px rgba(57, 91, 55, 0.13),
+    0 4px 15px rgba(57, 91, 55, 0.06);
+  color: var(--leaf-dark);
+  text-align: center;
+}
+
+.eyebrow {
+  margin-bottom: 10px;
+  color: #8ca27d;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+}
+
+.welcome-card h1 {
+  margin: 0;
+  color: var(--leaf-dark);
+  font-size: clamp(38px, 8vw, 52px);
+  font-weight: 750;
+  letter-spacing: 0.08em;
+}
+
+.subtitle {
+  margin: 12px 0 26px;
+  color: #73826e;
+  font-size: 14px;
+  line-height: 1.8;
+}
+
+.guide {
+  padding: 18px 19px 16px;
+  border-radius: 18px;
+  background: #f4f7ee;
+  text-align: left;
+}
+
+.guide h2 {
+  margin: 0 0 12px;
+  color: #55724e;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.guide-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin: 9px 0;
+  color: #5e6f5a;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.guide-icon {
+  display: inline-grid;
+  width: 25px;
+  height: 25px;
+  flex: 0 0 25px;
+  place-items: center;
+  border-radius: 50%;
+  background: #e8f0dd;
+  font-size: 14px;
+}
+
+.start-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  margin-top: 23px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--sprout);
+  color: #29442f;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 750;
+  cursor: pointer;
+  box-shadow: 0 8px 18px rgba(144, 178, 76, 0.2);
+  transition: background 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+
+.start-button:hover {
+  transform: translateY(-2px);
+  background: var(--sprout-hover);
+  box-shadow: 0 11px 22px rgba(144, 178, 76, 0.27);
+}
+
+.start-button:active {
+  transform: translateY(0);
+}
+
+.start-button:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.privacy-note {
+  margin: 14px 2px 0;
+  color: #899387;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.start-status {
+  min-height: 16px;
+  margin: 7px 0 0;
+  color: #66805f;
+  font-size: 11px;
+}
+
+.leaf-decoration {
+  position: absolute;
+  color: #a7c67e;
+  opacity: 0.23;
+  pointer-events: none;
+}
+
+.leaf-one {
+  top: 22px;
+  right: 26px;
+  font-size: 34px;
+  transform: rotate(16deg);
+}
+
+.leaf-two {
+  bottom: 85px;
+  left: 19px;
+  font-size: 28px;
+  transform: rotate(-18deg);
+}
+
+/* 交互提示 */
+.hint {
+  position: fixed;
+  z-index: 3;
+  left: 50%;
+  bottom: max(22px, env(safe-area-inset-bottom));
+  width: min(620px, calc(100vw - 30px));
+  padding: 13px 20px;
+  transform: translateX(-50%);
+  border: 1px solid rgba(200, 255, 224, 0.14);
+  border-radius: 18px;
+  background: rgba(5, 20, 17, 0.58);
+  color: rgba(240, 255, 246, 0.92);
+  text-align: center;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0;
+  transition: opacity 300ms ease;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+body.is-playing .hint {
+  opacity: 1;
+}
+
+.hint-title {
+  margin-bottom: 4px;
+  color: #d8f3dc;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+
+.hint-line {
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.hint-small {
+  margin-top: 4px;
+  color: rgba(222, 241, 228, 0.66);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+@media (max-width: 560px) {
+  .welcome-card {
+    padding: 30px 22px 22px;
+    border-radius: 23px;
+  }
+
+  .subtitle {
+    margin-bottom: 20px;
     font-size: 13px;
-    white-space: nowrap;
+  }
+
+  .guide {
+    padding: 15px 13px 12px;
+  }
+
+  .guide-row {
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  .hint {
+    bottom: max(12px, env(safe-area-inset-bottom));
+    padding: 11px 14px;
+  }
+
+  .hint-line {
+    font-size: 13px;
+  }
 }
 
-#hint .small {
-    margin-top: 4px;
-    font-size: 11px;
-    opacity: 0.55;
-}
-
-@media (max-width: 720px) {
-    #hint {
-    width: calc(100vw - 40px);
-    border-radius: 18px;
-    }
-
-    #hint .line {
-    white-space: normal;
-    line-height: 1.5;
-    }
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
 }
