@@ -25,8 +25,15 @@ let lastGesture = "none";
 let gestureStartTime = 0;
 let pinchArmed = true;
 
-let handScreenX = 0;
-let handScreenY = 0;
+// 手势稳定器：避免模型单帧抖动造成误触
+let gestureCandidate = "none";
+let gestureCandidateFrames = 0;
+let stableGesture = "none";
+let smoothedPalm = null;
+let lastHandSeenAt = 0;
+
+let handScreenX = null;
+let handScreenY = null;
 let previousHandX = null;
 let sunflowerAngle = 0;
 
@@ -62,7 +69,7 @@ const STAGE_GAP_MS = 2200;
 function setup() {
   const canvas = createCanvas(windowWidth, windowHeight);
   canvas.parent("stage");
-  pixelDensity(Math.min(window.devicePixelRatio || 1, 2));
+  pixelDensity(1); // 高分屏限制为 1，显著降低全屏绘制成本
   frameRate(30);
 
   flowerColor = color("#ff876f");
@@ -297,128 +304,107 @@ function startMicrophone() {
 /* ---------- 手势识别 ---------- */
 
 function getHandData() {
-  if (!predictions.length || !video || !video.elt) {
-    return {
-      found: false,
-      gesture: "none",
-      x: width / 2,
-      y: height * 0.55
-    };
+  if (!predictions.length || !video?.elt) {
+    return { found: false, gesture: "none", x: width / 2, y: height * 0.55 };
   }
 
-  const landmarks = predictions[0].landmarks;
-
+  const landmarks = predictions[0]?.landmarks;
   if (!landmarks || landmarks.length < 21) {
-    return {
-      found: false,
-      gesture: "none",
-      x: width / 2,
-      y: height * 0.55
-    };
+    return { found: false, gesture: "none", x: width / 2, y: height * 0.55 };
   }
 
-  const vw = video.elt.videoWidth || 640;
-  const vh = video.elt.videoHeight || 480;
+  // 在摄像头原始坐标中计算距离，避免屏幕宽高比改变手势阈值。
+  const point = i => ({ x: landmarks[i][0], y: landmarks[i][1] });
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const wrist = point(0);
+  const thumbTip = point(4);
+  const indexTip = point(8);
+  const indexMcp = point(5);
+  const middleMcp = point(9);
+  const ringMcp = point(13);
+  const pinkyMcp = point(17);
 
-  function screenPoint(index) {
-    return {
-      x: map(landmarks[index][0], 0, vw, width, 0),
-      y: map(landmarks[index][1], 0, vh, 0, height)
-    };
-  }
+  const palmWidth = Math.max(24, dist(indexMcp, pinkyMcp));
+  const palmCenter = {
+    x: (wrist.x + indexMcp.x + middleMcp.x + ringMcp.x + pinkyMcp.x) / 5,
+    y: (wrist.y + indexMcp.y + middleMcp.y + ringMcp.y + pinkyMcp.y) / 5
+  };
 
-  const wrist = screenPoint(0);
-  const thumbTip = screenPoint(4);
-  const indexTip = screenPoint(8);
-  const pinchDistance = distance(
-    thumbTip.x,
-    thumbTip.y,
-    indexTip.x,
-    indexTip.y
-  );
-
-  const indexMcp = screenPoint(5);
-  const middleMcp = screenPoint(9);
-  const ringMcp = screenPoint(13);
-  const pinkyMcp = screenPoint(17);
-
-  const palmWidth = Math.max(
-    35,
-    distance(indexMcp.x, indexMcp.y, pinkyMcp.x, pinkyMcp.y)
-  );
-
-  const palmPoints = [wrist, indexMcp, middleMcp, ringMcp, pinkyMcp];
-  const palmCenter = palmPoints.reduce(
-    (sum, point) => ({
-      x: sum.x + point.x,
-      y: sum.y + point.y
-    }),
-    { x: 0, y: 0 }
-  );
-
-  palmCenter.x /= palmPoints.length;
-  palmCenter.y /= palmPoints.length;
-
-  const fingerPairs = [
-    [8, 6],   // 食指
-    [12, 10], // 中指
-    [16, 14], // 无名指
-    [20, 18]  // 小指
+  const pinchRatio = dist(thumbTip, indexTip) / palmWidth;
+  const fingers = [
+    [8, 6], [12, 10], [16, 14], [20, 18]
   ];
-
   let extended = 0;
   let curled = 0;
 
-  for (const [tipIndex, jointIndex] of fingerPairs) {
-    const tip = screenPoint(tipIndex);
-    const joint = screenPoint(jointIndex);
+  for (const [tipId, pipId] of fingers) {
+    const tip = point(tipId);
+    const pip = point(pipId);
+    const tipFromWrist = dist(tip, wrist);
+    const pipFromWrist = dist(pip, wrist);
+    const tipFromPalm = dist(tip, palmCenter);
 
-    const tipToWrist = distance(tip.x, tip.y, wrist.x, wrist.y);
-    const jointToWrist = distance(joint.x, joint.y, wrist.x, wrist.y);
-    const tipToPalm = distance(tip.x, tip.y, palmCenter.x, palmCenter.y);
-
-    // 用指尖相对关节的距离判断伸直，不单纯依赖画面上下方向。
-    if (tipToWrist > jointToWrist * 1.1) {
+    // 同时参考腕部距离和掌心距离，降低侧手、倾斜手掌时的误判。
+    if (tipFromWrist > pipFromWrist * 1.12 && tipFromPalm > palmWidth * 1.05) {
       extended++;
     }
-
-    // 指尖靠近掌心时，作为弯曲手指的辅助判断。
-    if (tipToPalm < palmWidth * 1.45) {
-      curled++;
-    }
+    if (tipFromPalm < palmWidth * 1.32) curled++;
   }
 
   let gesture = "hand";
-
-  // 捏合阈值按掌宽归一化，适应手在画面里的远近。
-  if (pinchDistance < palmWidth * 0.34) {
+  if (pinchRatio < 0.30) {
     gesture = "pinch";
-  } else if (extended >= 3) {
+  } else if (extended >= 3 && pinchRatio > 0.48) {
     gesture = "open";
   } else if (extended <= 1 && curled >= 3) {
     gesture = "fist";
   }
 
-  return {
-    found: true,
-    gesture,
-    x: palmCenter.x,
-    y: palmCenter.y
-  };
-}
+  const vw = video.elt.videoWidth || 640;
+  const vh = video.elt.videoHeight || 480;
+  const rawX = map(palmCenter.x, 0, vw, width, 0);
+  const rawY = map(palmCenter.y, 0, vh, 0, height);
 
+  // 对掌心位置做指数平滑；手移动较快时提高跟随速度，减少拖尾感。
+  if (!smoothedPalm) smoothedPalm = { x: rawX, y: rawY };
+  const speed = Math.hypot(rawX - smoothedPalm.x, rawY - smoothedPalm.y);
+  const alpha = constrain(map(speed, 0, 90, 0.18, 0.62), 0.18, 0.62);
+  smoothedPalm.x = lerp(smoothedPalm.x, rawX, alpha);
+  smoothedPalm.y = lerp(smoothedPalm.y, rawY, alpha);
+
+  return { found: true, gesture, x: smoothedPalm.x, y: smoothedPalm.y, pinchRatio };
+}
 function updateGesture(hand) {
+  if (!hand.found) {
+    if (millis() - lastHandSeenAt > 180) {
+      gestureCandidate = "none";
+      gestureCandidateFrames = 0;
+      stableGesture = "none";
+    }
+    hand.gesture = stableGesture;
+    return;
+  }
+
+  lastHandSeenAt = millis();
+  if (hand.gesture === gestureCandidate) {
+    gestureCandidateFrames++;
+  } else {
+    gestureCandidate = hand.gesture;
+    gestureCandidateFrames = 1;
+  }
+
+  // 约 3 帧确认一次动作，动作释放也同样确认，避免捏合连续触发。
+  if (gestureCandidateFrames >= 3) stableGesture = gestureCandidate;
+  hand.gesture = stableGesture;
+
   if (hand.gesture !== lastGesture) {
     lastGesture = hand.gesture;
     gestureStartTime = millis();
   }
 
-  if (hand.found) {
-    handScreenX = lerp(handScreenX || hand.x, hand.x, 0.25);
-    handScreenY = lerp(handScreenY || hand.y, hand.y, 0.25);
-  }
+  handScreenX = hand.x;
+  handScreenY = hand.y;
 }
-
 function updateInteractions(hand) {
   if (cropIndex >= CROPS.length) return;
 
@@ -668,7 +654,7 @@ function updateButterfly() {
 
 function drawDreamyLandscape() {
   // 天空
-  for (let y = 0; y < height; y += 4) {
+  for (let y = 0; y < height; y += 8) {
     const t = y / height;
     const c = lerpColor(
       color("#d9f3f2"),
@@ -754,7 +740,7 @@ function drawGrassBlades(horizon) {
   randomSeed(12);
   strokeWeight(1);
 
-  const amount = Math.floor(width * 0.28);
+  const amount = Math.floor(width * 0.16);
 
   for (let i = 0; i < amount; i++) {
     const x = random(width);
@@ -882,41 +868,39 @@ function drawStem(x, baseY, topY, sway, thickness = 5) {
 
 function drawGreens(seed, baseY, amount, sway, bloomAmount) {
   const x = seed.x;
-  const h = 18 + amount * 125;
+  const h = 20 + amount * 112;
+  const crownY = baseY - h * 0.42;
+  drawStem(x, baseY, baseY - h * 0.62, sway, 4);
 
-  drawStem(x, baseY, baseY - h * 0.55, sway, 4);
-
-  for (let i = 0; i < 7; i++) {
-    const angle = map(i, 0, 6, -1.1, 1.1);
-    const leafHeight = (22 + amount * 45) * seed.size;
-    const leafWidth = (16 + amount * 24) * seed.size;
-
+  // 青菜采用低矮、层叠的莲座形叶簇，与向日葵的高茎形成明显区别。
+  for (let i = 0; i < 9; i++) {
+    const angle = map(i, 0, 8, -1.18, 1.18);
+    const spread = (18 + amount * 42) * seed.size;
+    const leafLen = (28 + amount * 30) * seed.size;
+    const leafW = (15 + amount * 12) * seed.size;
     push();
-    translate(x + sway * 0.3, baseY - h * 0.3);
+    translate(x + sway * 0.25, crownY + 5);
     rotate(angle);
-    glow("#c5ff9a", 18);
     noStroke();
-    fill(i % 2 ? "#73c876" : "#9cde83");
-    ellipse(0, -leafHeight * 0.4, leafWidth, leafHeight);
-    stroke("#d9f5b8");
-    strokeWeight(1);
-    line(0, 0, 0, -leafHeight * 0.72);
-    drawingContext.shadowBlur = 0;
+    fill(i % 2 ? "#69b96e" : "#91d47c");
+    beginShape();
+    vertex(0, 0);
+    bezierVertex(-leafW * 0.8, -leafLen * 0.28, -leafW * 0.72, -leafLen * 0.88, 0, -leafLen);
+    bezierVertex(leafW * 0.72, -leafLen * 0.88, leafW * 0.8, -leafLen * 0.28, 0, 0);
+    endShape(CLOSE);
+    stroke("#c8efaa");
+    strokeWeight(1.15);
+    line(0, -2, 0, -leafLen * 0.88);
+    noStroke();
+    fill("rgba(255,255,255,0.14)");
+    ellipse(-leafW * 0.18, -leafLen * 0.48, leafW * 0.18, leafLen * 0.25);
     pop();
   }
 
   if (bloomAmount > 0.02) {
-    const flowerY = baseY - h * 0.75;
-    drawGlowingFlower(
-      x + sway,
-      flowerY,
-      bloomAmount,
-      seed.size * 0.62,
-      false
-    );
+    drawGlowingFlower(x + sway, baseY - h * 0.88, bloomAmount, seed.size * 0.58, false);
   }
 }
-
 function drawSunflower(seed, baseY, amount, sway, bloomAmount) {
   const x = seed.x;
   const stemHeight = 24 + amount * min(height * 0.34, 265);
@@ -942,80 +926,77 @@ function drawLeaf(x, y, side, amount) {
   scale(side, 1);
   rotate(-0.25);
   noStroke();
-  fill("#66ba72");
-  ellipse(20 * amount, -5, 50 * amount, 22 * amount);
+  fill("#58a965");
+  beginShape();
+  vertex(0, 0);
+  bezierVertex(10 * amount, -27 * amount, 42 * amount, -26 * amount, 56 * amount, -8 * amount);
+  bezierVertex(43 * amount, 12 * amount, 15 * amount, 12 * amount, 0, 0);
+  endShape(CLOSE);
   stroke("#c2edb4");
   strokeWeight(1.3);
-  line(0, 0, 40 * amount, -5 * amount);
+  line(0, 0, 48 * amount, -8 * amount);
   pop();
 }
 
 function drawGlowingFlower(x, y, opening, size, sunflower) {
-  const radius = (sunflower ? 33 : 21) * size * opening;
-
+  const radius = (sunflower ? 34 : 22) * size * opening;
   if (radius <= 0) return;
 
   push();
   translate(x, y);
-
   noStroke();
 
-  // 柔光晕
-  for (let i = 5; i >= 1; i--) {
-    fill(red(flowerColor), green(flowerColor), blue(flowerColor), 8);
-    circle(0, 0, radius * (2.1 + i * 0.5));
-  }
+  // 一层柔光代替每片花瓣分别开阴影，减少 GPU 阴影开销。
+  drawingContext.shadowBlur = 18;
+  drawingContext.shadowColor = sunflower ? "#ffe889" : flowerColor.toString();
+  fill(sunflower ? "rgba(255,224,112,0.18)" : "rgba(255,255,255,0.18)");
+  circle(0, 0, radius * 3.0);
+  drawingContext.shadowBlur = 0;
 
-  const petalCount = sunflower ? 18 : 9;
-  const petalLength = sunflower ? radius * 1.35 : radius * 1.25;
-  const petalWidth = sunflower ? radius * 0.54 : radius * 0.72;
+  const petalCount = sunflower ? 20 : 10;
+  const petalLength = sunflower ? radius * 1.42 : radius * 1.30;
+  const petalWidth = sunflower ? radius * 0.48 : radius * 0.62;
 
   for (let i = 0; i < petalCount; i++) {
     push();
     rotate(TWO_PI * i / petalCount);
-
-    drawingContext.shadowBlur = sunflower ? 24 : 18;
-    drawingContext.shadowColor = sunflower
-      ? "#ffe889"
-      : flowerColor.toString();
-
-    noStroke();
-
     if (sunflower) {
-      fill(i % 2 ? "#ffd457" : "#ffe88c");
+      fill(i % 2 ? "#ffc83d" : "#ffe58a");
+      ellipse(0, -radius * 0.64, petalWidth, petalLength);
+      fill("rgba(255,255,255,0.28)");
+      ellipse(0, -radius * 0.76, petalWidth * 0.25, petalLength * 0.48);
     } else {
       fill(flowerColor);
+      ellipse(0, -radius * 0.66, petalWidth, petalLength);
+      fill("rgba(255,255,255,0.22)");
+      ellipse(-petalWidth * 0.12, -radius * 0.76, petalWidth * 0.22, petalLength * 0.42);
     }
-
-    ellipse(0, -radius * 0.62, petalWidth, petalLength);
-    drawingContext.shadowBlur = 0;
     pop();
   }
 
-  noStroke();
-
   if (sunflower) {
-    fill("#754b2b");
-    circle(0, 0, radius * 1.05);
-    fill("#d5a24d");
-    circle(0, 0, radius * 0.72);
+    fill("#684326");
+    circle(0, 0, radius * 1.12);
+    fill("#b9823d");
+    circle(0, 0, radius * 0.82);
+    fill("#e5bb68");
+    for (let i = 0; i < 22; i++) {
+      const a = i * 2.399;
+      const r = radius * (0.12 + (i % 4) * 0.07);
+      circle(cos(a) * r, sin(a) * r, 2.2 * size);
+    }
   } else {
-    fill("#ffe48c");
+    fill("#ffe58b");
     circle(0, 0, radius * 0.48);
+    fill("#fff6cf");
+    circle(-radius * 0.07, -radius * 0.07, radius * 0.15);
   }
-
   pop();
 
-  if (frameCount % 9 === 0 && random() < 0.65) {
-    addParticle(
-      x + random(-radius, radius),
-      y + random(-radius, radius),
-      "#fff2a8",
-      1
-    );
+  if (frameCount % 12 === 0 && random() < 0.45) {
+    addParticle(x + random(-radius, radius), y + random(-radius, radius), "#fff2a8", 1);
   }
 }
-
 function drawTomato(seed, baseY, amount, sway, bloomAmount, isPollinated) {
   const x = seed.x;
   const stemHeight = 22 + amount * min(height * 0.31, 230);
@@ -1040,7 +1021,7 @@ function drawTomato(seed, baseY, amount, sway, bloomAmount, isPollinated) {
 
     // 只有拍手授粉后，番茄才结果。
     if (isPollinated) {
-      drawTomatoFruit(x, topY, 1, seed.size);
+      drawTomatoFruit(x, topY, constrain((bloomAmount - 0.35) / 0.65, 0, 1), seed.size);
     }
   }
 }
@@ -1206,8 +1187,8 @@ function addParticle(x, y, hex, count = 1) {
     });
   }
 
-  if (particles.length > 280) {
-    particles.splice(0, particles.length - 280);
+  if (particles.length > 180) {
+    particles.splice(0, particles.length - 180);
   }
 }
 

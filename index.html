@@ -3,19 +3,22 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>星光花田</title>
+  <meta name="theme-color" content="#eaf7ee">
+  <title>星光花田 · A Dreamy Little Meadow</title>
+  <link rel="preconnect" href="https://cdnjs.cloudflare.com">
+  <link rel="preconnect" href="https://unpkg.com">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <main id="stage"></main>
+  <main id="stage" aria-label="星光花田互动场景"></main>
 
-  <section id="colorPanel" class="glass-panel">
+  <section id="colorPanel" class="glass-panel" aria-label="花朵颜色设置">
     <strong>✿ 花朵颜色</strong>
     <input id="petalColor" type="color" value="#ff876f" aria-label="选择花朵颜色">
     <span>让花田染上喜欢的颜色</span>
   </section>
 
-  <section id="cameraWindow" class="glass-panel">
+  <section id="cameraWindow" class="glass-panel" aria-label="手部追踪窗口">
     <div id="cameraHeader">
       <span>✧ 手部追踪</span>
       <span id="cameraStatus">等待摄像头</span>
@@ -31,24 +34,24 @@
     <p>让种子在微光中醒来，让花朵随风绽放。</p>
 
     <div class="guide">
-      <div>🤏 捏合并松开：播下一颗种子</div>
-      <div>🖐 张开手掌并抬高：让植物生长、开花</div>
-      <div>🌻 向日葵：左右移动手掌，让它追随阳光</div>
-      <div>👏 番茄开花后拍手：为番茄授粉</div>
-      <div>✊ 植物成熟后握拳：采收</div>
+      <div><span>🤏</span> 捏合并松开：播下一颗种子</div>
+      <div><span>🖐</span> 张开手掌并抬高：让植物生长、开花</div>
+      <div><span>🌻</span> 向日葵：左右移动手掌，让它追随阳光</div>
+      <div><span>👏</span> 番茄开花后拍手：为番茄授粉</div>
+      <div><span>✊</span> 植物成熟后握拳：采收</div>
     </div>
 
-    <button id="startButton">进入花田</button>
-    <small id="startStatus">需要允许摄像头；鼠标点击画面也可以播种。</small>
+    <button id="startButton" type="button">进入花田 <span>→</span></button>
+    <small id="startStatus">请允许摄像头；也可以点击草地播种。</small>
   </section>
 
-  <section id="hud" class="glass-panel">
+  <section id="hud" class="glass-panel" aria-live="polite">
     <strong id="hudTitle">星光花田</strong>
     <span id="hudText">捏合手指，播下第一颗种子</span>
   </section>
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/p5.min.js"></script>
-  <script src="https://unpkg.com/ml5@0.12.2/dist/ml5.min.js"></script>
-  <script src="sketch.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/p5.min.js"></script>
+  <script defer src="https://unpkg.com/ml5@0.12.2/dist/ml5.min.js"></script>
+  <script defer src="sketch.js"></script>
 </body>
 </html>
