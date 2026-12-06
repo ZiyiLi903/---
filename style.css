@@ -212,3 +212,122 @@ body::after {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
 }
+
+/* ===== V1 mobile adaptation: layout only; game/gesture logic stays untouched ===== */
+html, body {
+  min-height: 100%;
+  min-height: 100dvh;
+  overscroll-behavior: none;
+}
+
+#stage {
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+#stage canvas {
+  width: 100% !important;
+  height: 100% !important;
+  touch-action: manipulation;
+}
+
+@media (max-width: 700px) {
+  #colorPanel {
+    top: max(9px, env(safe-area-inset-top));
+    left: max(9px, env(safe-area-inset-left));
+    width: clamp(112px, 34vw, 148px);
+    gap: 6px;
+    padding: 9px 10px;
+    border-radius: 15px;
+  }
+
+  #colorPanel strong { font-size: 11px; }
+  #colorPanel input { height: 30px; padding: 2px; border-radius: 8px; }
+  #colorPanel span { font-size: 9px; line-height: 1.35; }
+
+  #cameraWindow {
+    top: max(9px, env(safe-area-inset-top));
+    right: max(9px, env(safe-area-inset-right));
+    width: clamp(126px, 38vw, 168px);
+    border-radius: 15px;
+  }
+
+  #cameraHeader {
+    height: 31px;
+    padding: 0 9px;
+    font-size: 10px;
+  }
+
+  #cameraStatus { max-width: 76px; font-size: 9px; }
+  #cameraView { height: clamp(78px, 24vw, 108px); }
+
+  #welcome {
+    top: 50%;
+    width: min(440px, calc(100vw - 28px));
+    max-height: calc(100dvh - 30px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: clamp(19px, 5vw, 25px) clamp(17px, 5vw, 22px);
+    border-radius: 22px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .eyebrow { font-size: 9px; letter-spacing: 1.8px; }
+  #welcome h1 { margin: 7px 0; font-size: clamp(27px, 8vw, 34px); }
+  #welcome p { margin-bottom: 13px; font-size: 12px; }
+  .guide { gap: 8px; margin: 14px 0 17px; font-size: clamp(10px, 3.1vw, 12px); line-height: 1.45; }
+  #startButton { padding: 11px 25px; font-size: 14px; }
+  #startStatus { margin-top: 10px; font-size: 10px; line-height: 1.4; }
+
+  #hud {
+    bottom: max(9px, env(safe-area-inset-bottom));
+    width: min(420px, calc(100vw - 24px));
+    gap: 3px;
+    padding: 9px 13px;
+    border-radius: 14px;
+  }
+  #hud strong { font-size: 13px; }
+  #hud span { font-size: 10px; line-height: 1.35; }
+}
+
+/* Very narrow phones: stack the small controls so they never collide. */
+@media (max-width: 380px) {
+  #colorPanel { width: 108px; }
+  #cameraWindow { width: 126px; }
+  #cameraView { height: 76px; }
+  #cameraStatus { max-width: 57px; font-size: 8px; }
+  #welcome { width: calc(100vw - 22px); }
+  .guide { font-size: 10px; }
+}
+
+/* Landscape phones have little vertical room; keep the welcome card scrollable. */
+@media (max-height: 520px) and (orientation: landscape) {
+  #colorPanel {
+    top: max(6px, env(safe-area-inset-top));
+    left: max(7px, env(safe-area-inset-left));
+    width: 124px;
+    padding: 7px 9px;
+    gap: 4px;
+  }
+  #colorPanel input { height: 25px; }
+  #cameraWindow {
+    top: max(6px, env(safe-area-inset-top));
+    right: max(7px, env(safe-area-inset-right));
+    width: 142px;
+  }
+  #cameraHeader { height: 27px; }
+  #cameraView { height: 75px; }
+  #welcome {
+    width: min(430px, calc(100vw - 300px));
+    max-height: calc(100dvh - 16px);
+    padding: 13px 20px;
+  }
+  #welcome h1 { margin: 4px 0; font-size: 25px; }
+  #welcome p { margin-bottom: 8px; font-size: 11px; }
+  .guide { gap: 4px; margin: 8px 0; font-size: 10px; }
+  #startButton { padding: 7px 19px; font-size: 12px; }
+  #startStatus { margin-top: 5px; font-size: 9px; }
+  #hud { bottom: max(5px, env(safe-area-inset-bottom)); padding: 7px 12px; }
+}
