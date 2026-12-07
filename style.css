@@ -56,15 +56,7 @@ body::after {
 }
 
 #colorPanel strong { font-size: 13px; font-weight: 700; letter-spacing: .04em; }
-#colorPanel input {
-  width: 100%;
-  height: 39px;
-  padding: 3px;
-  border: 1px solid #dce9df;
-  border-radius: 11px;
-  background: white;
-  cursor: pointer;
-}
+#colorPanel input { display: none; }
 #colorPanel span { color: var(--muted); font-size: 11px; }
 
 #cameraWindow {
@@ -89,6 +81,17 @@ body::after {
   touch-action: none;
 }
 #cameraHeader:active { cursor: grabbing; }
+#cameraRetry {
+  border: 0;
+  border-radius: 7px;
+  padding: 3px 8px;
+  background: #d6ecd9;
+  color: #33613f;
+  font-family: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+#cameraRetry:active { transform: scale(0.96); }
 #cameraStatus {
   max-width: 132px;
   overflow: hidden;
@@ -330,4 +333,29 @@ html, body {
   #startButton { padding: 7px 19px; font-size: 12px; }
   #startStatus { margin-top: 5px; font-size: 9px; }
   #hud { bottom: max(5px, env(safe-area-inset-bottom)); padding: 7px 12px; }
+}
+
+
+#paletteRow {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.palette-swatch {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 2px solid rgba(255, 255, 255, .9);
+  border-radius: 50%;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(45, 86, 61, .16);
+  transition: transform .16s ease, box-shadow .16s ease;
+}
+
+.palette-swatch:hover { transform: translateY(-2px) scale(1.06); }
+
+.palette-swatch.active {
+  transform: scale(1.1);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, .95), 0 0 0 5px rgba(92, 169, 120, .35);
 }

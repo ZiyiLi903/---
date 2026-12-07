@@ -6,22 +6,23 @@
   <meta name="theme-color" content="#eaf7ee">
   <title>星光花田 · A Dreamy Little Meadow</title>
   <link rel="preconnect" href="https://cdnjs.cloudflare.com">
-  <link rel="preconnect" href="https://unpkg.com">
+  
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <main id="stage" aria-label="星光花田互动场景"></main>
 
-  <section id="colorPanel" class="glass-panel" aria-label="花朵颜色设置">
-    <strong>✿ 花朵颜色</strong>
-    <input id="petalColor" type="color" value="#ff876f" aria-label="选择花朵颜色">
-    <span>让花田染上喜欢的颜色</span>
+  <section id="colorPanel" class="glass-panel" aria-label="配色盘">
+    <strong>✿ 配色盘</strong>
+    <div id="paletteRow" role="group" aria-label="选择整套配色"></div>
+    <span id="paletteName">暖阳金黄</span>
   </section>
 
   <section id="cameraWindow" class="glass-panel" aria-label="手部追踪窗口">
     <div id="cameraHeader">
       <span>✧ 手部追踪</span>
       <span id="cameraStatus">等待摄像头</span>
+      <button id="cameraRetry" type="button" hidden>重试</button>
     </div>
     <div id="cameraView">
       <canvas id="handOverlay"></canvas>
@@ -51,7 +52,6 @@
   </section>
 
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/p5.min.js"></script>
-  <script defer src="https://unpkg.com/ml5@0.12.2/dist/ml5.min.js"></script>
   <script defer src="sketch.js"></script>
 </body>
 </html>
